@@ -23,7 +23,7 @@ function ProductForm({ initial, categories, onSave, onClose, onNotify }) {
   const [form, setForm] = useState({
     name: initial?.name || "", category_id: initial?.category_id || "",
     description: initial?.description || "", price: initial?.price ?? "",
-    stock_quantity: initial?.stock_quantity ?? 0, minimum_stock: initial?.minimum_stock ?? 0,
+    minimum_stock: initial?.minimum_stock ?? 0,
   });
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -38,7 +38,6 @@ function ProductForm({ initial, categories, onSave, onClose, onNotify }) {
         price: Number(form.price),
         minimum_stock: Number(form.minimum_stock),
       };
-      if (!initial) payload.stock_quantity = Number(form.stock_quantity);
       if (file && file.size > 5 * 1024 * 1024) {
         throw new Error("No se pudo adjuntar la fotografía: pesa más de 5 MB. Reduce su tamaño e inténtalo nuevamente.");
       }
@@ -52,8 +51,10 @@ function ProductForm({ initial, categories, onSave, onClose, onNotify }) {
       <option value="">Selecciona una categoría</option>{categories.filter(c=>c.is_active).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
     </select></Field>
     <Field label="Precio (S/) *"><input required type="number" min="0" step="0.01" value={form.price} onChange={e=>set("price",e.target.value)} /></Field>
-    {initial ? <div className="notice">El stock y el SKU no se modifican desde la edición general. El stock se administrará mediante movimientos en una versión posterior.</div> :
-      <Field label="Stock inicial *"><input required type="number" min="0" step="1" value={form.stock_quantity} onChange={e=>set("stock_quantity",e.target.value)} /></Field>}
+    <div className="notice">
+      El stock se administra exclusivamente mediante movimientos de inventario.
+      Los productos nuevos se crean con stock inicial de 0.
+    </div>
     <Field label="Stock mínimo *"><input required type="number" min="0" step="1" value={form.minimum_stock} onChange={e=>set("minimum_stock",e.target.value)} /></Field>
     <Field label="Descripción"><textarea rows="3" value={form.description} onChange={e=>set("description",e.target.value)} /></Field>
     <Field label="Fotografía (opcional)"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setFile(e.target.files?.[0] || null)} /><small>JPG, PNG o WEBP. Máximo 5 MB.</small></Field>
@@ -83,6 +84,322 @@ function ProductRows({ rows, onEdit, onDeactivate, onReactivate, inactive = fals
     </tr>)}</tbody></table></div>;
 }
 
+function MovementSection({ onNotify, onMovementSaved }) {
+  const [products, setProducts] = useState([]);
+  const [movements, setMovements] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const [type, setType] = useState("ENTRY");
+  const [productId, setProductId] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [reason, setReason] = useState("COMPRA");
+  const [description, setDescription] = useState("");
+
+  const [filterProduct, setFilterProduct] = useState("");
+  const [filterType, setFilterType] = useState("");
+
+  const reasons = {
+    ENTRY: [
+      ["COMPRA", "Compra"],
+      ["DEVOLUCION", "Devolución"],
+      ["AJUSTE", "Ajuste"],
+      ["OTRO", "Otro"]
+    ],
+    EXIT: [
+      ["VENTA", "Venta"],
+      ["DANADO", "Dañado"],
+      ["VENCIDO", "Vencido"],
+      ["AJUSTE", "Ajuste"],
+      ["OTRO", "Otro"]
+    ]
+  };
+
+  const loadProducts = useCallback(async () => {
+    try {
+      const result = await api.products("", "");
+      setProducts(Array.isArray(result) ? result.filter(p => p.is_active) : []);
+    } catch (e) {
+      onNotify(errText(e), "error");
+    }
+  }, [onNotify]);
+
+  const loadMovements = useCallback(async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const result = await api.movements({
+        product_id: filterProduct,
+        movement_type: filterType,
+        limit: 100,
+        offset: 0
+      });
+
+      setMovements(Array.isArray(result) ? result : []);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [filterProduct, filterType]);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  useEffect(() => {
+    loadMovements();
+  }, [loadMovements]);
+
+  async function submit(e) {
+    e.preventDefault();
+
+    if (!productId) {
+      onNotify("Selecciona un producto.", "error");
+      return;
+    }
+
+    const amount = Number(quantity);
+
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      onNotify("La cantidad debe ser un entero positivo.", "error");
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      await api.createMovement({
+        product_id: Number(productId),
+        movement_type: type,
+        quantity: amount,
+        reason,
+        description: description.trim() || null
+      });
+
+      setQuantity("");
+      setDescription("");
+
+      await loadMovements();
+      await loadProducts();
+      await onMovementSaved();
+
+      onNotify(
+        type === "ENTRY"
+          ? "Entrada registrada correctamente."
+          : "Salida registrada correctamente."
+      );
+    } catch (e) {
+      onNotify(errText(e), "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const entries = movements
+    .filter(m => m.movement_type === "ENTRY")
+    .reduce((sum, m) => sum + Number(m.quantity), 0);
+
+  const exits = movements
+    .filter(m => m.movement_type === "EXIT")
+    .reduce((sum, m) => sum + Number(m.quantity), 0);
+
+  const formatDate = (value) =>
+    new Date(value).toLocaleString("es-PE", {
+      dateStyle: "short",
+      timeStyle: "short"
+    });
+
+  return (
+    <section className="movement-section">
+      <div className="stats-grid movement-stats">
+        <Stat label="Entradas consultadas" value={entries} />
+        <Stat label="Salidas consultadas" value={exits} />
+        <Stat label="Movimientos consultados" value={movements.length} />
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">
+          <div>
+            <h2>Registrar movimiento</h2>
+            <p>Registra las entradas y salidas de productos.</p>
+          </div>
+        </div>
+
+        <form className="form-grid" onSubmit={submit}>
+          <Field label="Tipo de movimiento *">
+            <select
+              value={type}
+              onChange={e => {
+                const nextType = e.target.value;
+                setType(nextType);
+                setReason(reasons[nextType][0][0]);
+              }}
+            >
+              <option value="ENTRY">Entrada</option>
+              <option value="EXIT">Salida</option>
+            </select>
+          </Field>
+
+          <Field label="Producto *">
+            <select
+              required
+              value={productId}
+              onChange={e => setProductId(e.target.value)}
+            >
+              <option value="">Selecciona un producto</option>
+              {products.map(p => (
+                <option key={p.id} value={p.id}>
+                  {p.sku} - {p.name} (Stock: {p.stock_quantity})
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Cantidad *">
+            <input
+              required
+              type="number"
+              min="1"
+              step="1"
+              value={quantity}
+              onChange={e => setQuantity(e.target.value)}
+              placeholder="Ej. 10"
+            />
+          </Field>
+
+          <Field label="Motivo *">
+            <select
+              required
+              value={reason}
+              onChange={e => setReason(e.target.value)}
+            >
+              {reasons[type].map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Descripción adicional (opcional)">
+            <textarea
+              rows="3"
+              maxLength="1000"
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+              placeholder="Agrega detalles del movimiento..."
+            />
+          </Field>
+
+          <div className="modal-actions">
+            <button
+              className="btn primary"
+              disabled={saving || products.length === 0}
+            >
+              {saving ? "Registrando..." : "Registrar movimiento"}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">
+          <div>
+            <h2>Historial de movimientos</h2>
+            <p>Consulta las entradas y salidas registradas.</p>
+          </div>
+          <button
+            className="btn secondary"
+            onClick={loadMovements}
+            disabled={loading}
+          >
+            Actualizar
+          </button>
+        </div>
+
+        <div className="filters">
+          <select
+            value={filterProduct}
+            onChange={e => setFilterProduct(e.target.value)}
+          >
+            <option value="">Todos los productos</option>
+            {products.map(p => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+
+          <select
+            value={filterType}
+            onChange={e => setFilterType(e.target.value)}
+          >
+            <option value="">Todos los movimientos</option>
+            <option value="ENTRY">Entradas</option>
+            <option value="EXIT">Salidas</option>
+          </select>
+        </div>
+
+        {error && <div className="error-banner">{error}</div>}
+
+        {loading ? (
+          <div className="loading">Cargando movimientos...</div>
+        ) : movements.length === 0 ? (
+          <div className="empty">No hay movimientos para mostrar.</div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Producto</th>
+                  <th>Tipo</th>
+                  <th>Cantidad</th>
+                  <th>Motivo</th>
+                  <th>Stock anterior</th>
+                  <th>Stock posterior</th>
+                </tr>
+              </thead>
+              <tbody>
+                {movements.map(m => (
+                  <tr key={m.id}>
+                    <td>{formatDate(m.created_at)}</td>
+                    <td>
+                      <strong>{m.product_name}</strong>
+                      <br />
+                      <small>{m.sku}</small>
+                    </td>
+                    <td>
+                      <span className={`movement-badge ${m.movement_type.toLowerCase()}`}>
+                        {m.movement_type === "ENTRY" ? "Entrada" : "Salida"}
+                      </span>
+                    </td>
+                    <td>
+                      <strong>
+                        {m.movement_type === "ENTRY" ? "+" : "-"}
+                        {m.quantity}
+                      </strong>
+                    </td>
+                    <td>{m.reason}</td>
+                    <td>{m.stock_before}</td>
+                    <td>{m.stock_after}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <p className="movement-note">
+          Se muestran hasta 100 movimientos por consulta. El historial
+          original se conserva en el servidor.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 export default function App() {
   const [page,setPage]=useState("Dashboard");
   const [summary,setSummary]=useState({});
@@ -98,6 +415,10 @@ export default function App() {
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const [toast,setToast]=useState(null);
+  const [appVersion, setAppVersion] = useState({
+    version: "1.0.0",
+    environment: "blue"
+  });
   const toastTimer=useRef(null);
   const confirmResolver=useRef(null);
   const [confirmDialog,setConfirmDialog]=useState(null);
@@ -132,6 +453,35 @@ export default function App() {
   },[search,categoryFilter]);
 
   useEffect(()=>{load();},[load]);
+  useEffect(() => {
+  let active = true;
+
+  const fetchVersion = async () => {
+    try {
+      const response = await fetch("/version", { cache: "no-store" });
+      if (!response.ok) throw new Error("No se pudo consultar la versión");
+
+      const data = await response.json();
+
+      if (active) {
+        setAppVersion({
+          version: data.version,
+          environment: data.environment
+        });
+      }
+    } catch (error) {
+      console.error("Error consultando versión:", error);
+    }
+  };
+
+  fetchVersion();
+  const interval = setInterval(fetchVersion, 15000);
+
+  return () => {
+    active = false;
+    clearInterval(interval);
+  };
+}, []);
 
   async function saveProduct(data,file) {
     const editing = modal?.type === "editProduct";
@@ -188,14 +538,15 @@ export default function App() {
     try{await api.deleteProductImage(p.id);await load();notify("Fotografía eliminada correctamente.");}catch(e){notify(errText(e), "error");}
   }
 
-  const nav=["Dashboard","Productos","Categorías","Existencias","Inactivos"];
-  const low=Number(summary.low_stock || 0), out=Number(summary.out_of_stock || 0);
+const nav=["Dashboard","Productos","Categorías","Existencias","Movimientos","Inactivos"];  const low=Number(summary.low_stock || 0), out=Number(summary.out_of_stock || 0);
   const recent=recentProducts;
 
   return <div className="app-shell">
     <aside className="sidebar"><div className="brand"><div className="brand-mark">IP</div><div><b>INVENTORY PRO</b><small>Gestión de inventario</small></div></div>
-      <div className="nav-label">MENÚ PRINCIPAL</div>{nav.map(n=><button key={n} className={`nav-item ${page===n?"selected":""}`} onClick={()=>setPage(n)}>{n==="Dashboard"?"▦":n==="Productos"?"▣":n==="Categorías"?"▤":n==="Existencias"?"▥":"◷"}<span>{n}</span></button>)}
-      <div className="sidebar-foot">Versión 1.0 · Local</div>
+      <div className="nav-label">MENÚ PRINCIPAL</div>{nav.map(n=><button key={n} className={`nav-item ${page===n?"selected":""}`} onClick={()=>setPage(n)}>{n==="Dashboard"?"▦":n==="Productos"?"▣":n==="Categorías"?"▤":n==="Existencias"?"▥":n==="Movimientos"?"↔":"◷"}<span>{n}</span></button>)}
+      <div className="sidebar-foot">
+  Versión {appVersion.version} · {appVersion.environment.toUpperCase()}
+</div>
     </aside>
     <main className="main">
       <header className="topbar"><div><span className="eyebrow">INVENTORY PRO</span><h1>{page}</h1></div><button className="btn secondary" onClick={load}>↻ Actualizar</button></header>
@@ -225,6 +576,12 @@ export default function App() {
       </section>}
       {!loading && page==="Existencias" && <section className="panel"><div className="panel-title"><div><h2>Existencias</h2><p>Consulta de solo lectura del stock actual</p></div></div><ProductRows rows={inventory} onEdit={editProduct} onDeactivate={deactivateProduct}/></section>}
       {!loading && page==="Inactivos" && <section className="panel"><div className="panel-title"><div><h2>Productos inactivos</h2><p>Reactiva productos cuando corresponda</p></div></div><ProductRows rows={inactiveProducts} inactive onReactivate={reactivateProduct}/></section>}
+    {!loading && page==="Movimientos" && (
+  <MovementSection
+    onNotify={notify}
+    onMovementSaved={load}
+  />
+)}
     </main>
     {modal && <Modal title={modal.type==="newProduct"?"Nuevo producto":modal.type==="editProduct"?"Editar producto":modal.type==="newCategory"?"Nueva categoría":"Editar categoría"} onClose={()=>setModal(null)}>
       {(modal.type==="newProduct"||modal.type==="editProduct") && <>

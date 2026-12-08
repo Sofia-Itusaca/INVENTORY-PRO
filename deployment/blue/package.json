@@ -1,0 +1,11 @@
+{
+  "name": "inventory-pro",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "test": "npm run test --workspace backend && npm run test --workspace frontend",
+    "dev": "docker compose up --build",
+    "down": "docker compose down"
+  },
+  "workspaces": ["backend", "frontend"]
+}

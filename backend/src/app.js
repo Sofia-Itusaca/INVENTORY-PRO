@@ -7,6 +7,7 @@ import multer from "multer";
 import sharp from "sharp";
 import { pool } from "./config/db.js";
 import { httpError } from "./utils/errors.js";
+import movementRoutes from "./routes/movement.routes.js";
 
 const app = express();
 const uploadDir = path.resolve(process.env.UPLOAD_DIR || "./uploads");
@@ -140,18 +141,58 @@ app.get("/api/v1/products/:id", asyncRoute(async (req, res) => {
   res.json(rows[0]);
 }));
 app.post("/api/v1/products", asyncRoute(async (req, res) => {
-  const { name, category_id, price = 0, stock_quantity = 0, minimum_stock = 0, description = null } = req.body;
-  if (!String(name || "").trim()) throw httpError(400, "El nombre del producto es obligatorio.");
-  if (!Number.isInteger(Number(stock_quantity)) || Number(stock_quantity) < 0) throw httpError(400, "El stock inicial debe ser un entero no negativo.");
-  if (!Number.isInteger(Number(minimum_stock)) || Number(minimum_stock) < 0) throw httpError(400, "El stock mínimo debe ser un entero no negativo.");
-  if (!Number.isFinite(Number(price)) || Number(price) < 0) throw httpError(400, "El precio debe ser un número no negativo.");
-  const category = await pool.query("SELECT id FROM categories WHERE id=$1 AND is_active=TRUE", [category_id]);
-  if (!category.rows[0]) throw httpError(400, "Debe seleccionar una categoría activa.");
-  const { rows } = await pool.query(
-    `INSERT INTO products(category_id, sku, name, description, price, stock_quantity, minimum_stock)
-     VALUES($1, NULL, $2, $3, $4, $5, $6) RETURNING *`,
-    [category_id, String(name).trim(), description, price, stock_quantity, minimum_stock]
+  const {
+    name,
+    category_id,
+    price = 0,
+    minimum_stock = 0,
+    description = null
+  } = req.body;
+
+  if ("stock_quantity" in req.body) {
+    throw httpError(
+      400,
+      "El stock no se modifica al crear productos. Registre una entrada mediante movimientos de inventario."
+    );
+  }
+
+  if (!String(name || "").trim()) {
+    throw httpError(400, "El nombre del producto es obligatorio.");
+  }
+
+  if (!Number.isInteger(Number(minimum_stock)) || Number(minimum_stock) < 0) {
+    throw httpError(400, "El stock mínimo debe ser un entero no negativo.");
+  }
+
+  if (!Number.isFinite(Number(price)) || Number(price) < 0) {
+    throw httpError(400, "El precio debe ser un número no negativo.");
+  }
+
+  const category = await pool.query(
+    "SELECT id FROM categories WHERE id=$1 AND is_active=TRUE",
+    [category_id]
   );
+
+  if (!category.rows[0]) {
+    throw httpError(400, "Debe seleccionar una categoría activa.");
+  }
+
+  const { rows } = await pool.query(
+    `INSERT INTO products(
+      category_id, sku, name, description, price,
+      stock_quantity, minimum_stock
+    )
+    VALUES($1, NULL, $2, $3, $4, 0, $5)
+    RETURNING *`,
+    [
+      category_id,
+      String(name).trim(),
+      description,
+      price,
+      minimum_stock
+    ]
+  );
+
   res.status(201).json(rows[0]);
 }));
 app.put("/api/v1/products/:id", asyncRoute(async (req, res) => {
@@ -211,6 +252,8 @@ app.get("/api/v1/inventory/:productId", asyncRoute(async (req, res) => {
   if (!rows[0]) throw httpError(404, "Producto activo no encontrado.");
   res.json(rows[0]);
 }));
+
+app.use("/api/v2/movements", movementRoutes);
 
 app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {

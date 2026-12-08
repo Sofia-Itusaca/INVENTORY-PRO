@@ -15,6 +15,9 @@ backups/
 .env
 .env.*
 !.env.example
+!.env.demo.example
 
 # Dependencias
 node_modules/
+# Archivos de respaldo temporales
+*.bak

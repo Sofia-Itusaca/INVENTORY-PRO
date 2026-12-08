@@ -1,0 +1,22 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+coverage/
+uploads/*
+!uploads/.gitkeep
+postgres-data/
+.DS_Store
+# Copias de seguridad
+backups/
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# Dependencias
+node_modules/
+
+backend/REACTIVAR-CATEGORIAS.txt

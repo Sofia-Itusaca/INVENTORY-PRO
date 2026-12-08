@@ -1,10 +1,10 @@
 const API = "/api/v1";
 
-async function request(path, options = {}) {
+async function request(path, options = {}, base = API) {
   const isForm = options.body instanceof FormData;
   let response;
   try {
-    response = await fetch(`${API}${path}`, {
+    response = await fetch(`${base}${path}`, {
       ...options,
       headers: {
         ...(isForm ? {} : { "Content-Type": "application/json" }),
@@ -76,4 +76,23 @@ export const api = {
   deactivateCategory: (id) => request(`/categories/${id}/deactivate`, { method: "PATCH" }),
   reactivateCategory: (id) => request(`/categories/${id}/reactivate`, { method: "PATCH" }),
   inventory: () => request("/inventory"),
+    // Movimientos de inventario - API V2
+  movements: (filters = {}) => {
+    const q = new URLSearchParams();
+
+    if (filters.product_id) q.set("product_id", filters.product_id);
+    if (filters.movement_type) q.set("movement_type", filters.movement_type);
+
+    q.set("limit", filters.limit ?? "50");
+    q.set("offset", filters.offset ?? "0");
+
+    return request(
+      `/movements?${q.toString()}`,
+      {},
+      "/api/v2"
+    );
+  },
+
+  createMovement: (data) =>
+    request("/movements", json("POST", data), "/api/v2"),
 };
